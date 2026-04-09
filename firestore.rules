@@ -1,0 +1,183 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (UID)
+    // Fields:
+    //   - uid: string (required)
+    //   - name: string (required, max 100)
+    //   - email: string (required, email format)
+    //   - role: string (required, ['student', 'teacher'])
+    //   - avatar: string (optional, URL)
+    //   - bio: string (optional, max 500)
+    //
+    // Collection: courses
+    // Document ID: courseId
+    // Fields:
+    //   - title: string (required, max 200)
+    //   - description: string (required, max 2000)
+    //   - teacherId: string (required, matches creator)
+    //   - category: string (required)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: progress
+    // Document ID: progressId
+    // Fields:
+    //   - userId: string (required, matches owner)
+    //   - courseId: string (required)
+    //   - completedLessons: list (required, max 100 items)
+    //   - lastAccessed: timestamp (required)
+    //
+    // Collection: chats
+    // Document ID: chatId
+    // Fields:
+    //   - participants: list (required, size 2, contains UIDs)
+    //   - lastMessage: string (optional, max 1000)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: messages
+    // Document ID: messageId (inside /chats/{chatId}/messages)
+    // Fields:
+    //   - chatId: string (required)
+    //   - senderId: string (required, matches auth.uid)
+    //   - text: string (required, max 2000)
+    //   - createdAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "mohamedkamm21@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isRecent(ts) {
+      return ts is timestamp && ts > request.time - duration.value(5, 'm') && ts <= request.time;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'name', 'email', 'role']) &&
+             hasOnlyAllowedFields(['uid', 'name', 'email', 'role', 'avatar', 'bio', 'major']) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             isValidEmail(data.email) &&
+             data.role in ['student', 'teacher'] &&
+             (!('avatar' in data) || isValidUrl(data.avatar)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+             (!('major' in data) || (data.major is string && data.major.size() <= 100));
+    }
+
+    function isValidCourse(data) {
+      return hasRequiredFields(['title', 'authorId', 'type', 'createdAt']) &&
+             hasOnlyAllowedFields(['title', 'description', 'authorId', 'authorName', 'category', 'type', 'fileUrl', 'createdAt']) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.authorId == request.auth.uid &&
+             data.type in ['course', 'summary'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProgress(data) {
+      return hasRequiredFields(['userId', 'courseId', 'completedLessons', 'lastAccessed']) &&
+             hasOnlyAllowedFields(['userId', 'courseId', 'completedLessons', 'lastAccessed']) &&
+             data.userId == request.auth.uid &&
+             data.courseId is string &&
+             data.completedLessons is list && data.completedLessons.size() <= 100 &&
+             data.lastAccessed is timestamp;
+    }
+
+    function isValidChat(data) {
+      return hasRequiredFields(['participants', 'updatedAt']) &&
+             hasOnlyAllowedFields(['participants', 'lastMessage', 'updatedAt']) &&
+             data.participants is list && data.participants.size() == 2 &&
+             request.auth.uid in data.participants &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return hasRequiredFields(['chatId', 'senderId', 'text', 'createdAt']) &&
+             hasOnlyAllowedFields(['chatId', 'senderId', 'text', 'createdAt']) &&
+             data.senderId == request.auth.uid &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 2000 &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+    }
+
+    match /courses/{courseId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidCourse(request.resource.data);
+      allow update: if isAuthenticated() && 
+                      resource.data.authorId == request.auth.uid &&
+                      isValidCourse(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.authorId == request.auth.uid;
+    }
+
+    match /progress/{progressId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && isValidProgress(request.resource.data);
+      allow update: if isAuthenticated() && resource.data.userId == request.auth.uid && isValidProgress(request.resource.data);
+    }
+
+    match /chats/{chatId} {
+      allow read: if isAuthenticated() && request.auth.uid in resource.data.participants;
+      allow create: if isAuthenticated() && isValidChat(request.resource.data);
+      allow update: if isAuthenticated() && request.auth.uid in resource.data.participants && isValidChat(request.resource.data);
+      
+      match /messages/{messageId} {
+        allow read: if isAuthenticated() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        allow create: if isAuthenticated() && 
+                        request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
+                        isValidMessage(request.resource.data);
+      }
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
